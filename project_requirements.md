@@ -4,6 +4,7 @@
 A full-stack Event Ticket Booking System built with **React**, **Tailwind CSS**, **Node.js**, **Express**, and **PostgreSQL**. The system enables unauthenticated visitors to browse and search upcoming events, authenticated users to book and cancel tickets, and administrators to manage event inventory and seating capacity.
 
 * **Locale & Currency:** All monetary values use **Indian Rupees (`INR`, `₹`)**. All timestamps are stored as `TIMESTAMPTZ` and formatted/displayed consistently in **Indian Standard Time (`IST`, `Asia/Kolkata`, `UTC+05:30`)**.
+* **Poster / Image Storage:** Events store a validated `poster_url` (or uploaded image path, e.g., `/uploads/...` or `https://...`) in PostgreSQL rather than raw `BYTEA` blobs, keeping the database lean and rendering a clean fallback image in the UI if no poster is provided.
 * **Purpose-Driven Scope Discipline:** Every feature in this system exists to solve a concrete domain or operational need—preventing overbooking, preserving historical records, enforcing clear permissions, and keeping code and UI predictable without unnecessary bloat.
 
 ---
@@ -14,7 +15,7 @@ A full-stack Event Ticket Booking System built with **React**, **Tailwind CSS**,
 | :--- | :--- | :--- |
 | **Unauthenticated Visitor** | User without a valid JWT | Browse upcoming events, search/filter upcoming events, register a new `USER` account, log in to obtain a JWT; prompted to log in or register when attempting to book. |
 | **Authenticated User (`USER`)** | Standard registered user | View upcoming events, search/filter events, book tickets for eligible upcoming events, view own bookings, cancel own eligible bookings. |
-| **Administrator (`ADMIN`)** | Privileged system operator | All `USER` capabilities, plus: create events, update event details, reactivate soft-deleted events, delete events, add/adjust seats, and view bookings for an event. |
+| **Administrator (`ADMIN`)** | Privileged system operator | All `USER` capabilities, plus: create events, update event details subject to field rules, reactivate soft-deleted events, delete events, add/adjust seat capacity, and view bookings for an event. |
 
 * **Initial Admin Creation:** Created manually in PostgreSQL (e.g., via SQL/seed script with a hashed password and `role = 'ADMIN'`), optionally supported by an idempotent environment-variable seed script (`ADMIN_EMAIL`, `ADMIN_PASSWORD`). Public registration (`POST /api/auth/register`) always assigns `role = 'USER'`.
 * **Booking Cancellation Authority:** Only the customer who owns a booking can cancel it (`403 Forbidden` even for an `ADMIN` trying to cancel another user's booking). Administrators can view bookings for a given event to inspect attendance/capacity usage, without overriding customer cancellation ownership.
@@ -29,7 +30,7 @@ A full-stack Event Ticket Booking System built with **React**, **Tailwind CSS**,
 * **FR-1.3 Route Protection:** All booking, user-booking, and admin endpoints must validate the `Authorization: Bearer <token>` header and reject missing, malformed, or expired tokens (`401 Unauthorized`). Event browsing (`GET /api/events`) and search (`GET /api/events/search`) remain accessible for viewing upcoming events.
 * **FR-1.4 Role Enforcement:** Admin-only endpoints must reject non-admin users (`403 Forbidden`).
 
-### 3.2 Event Management
+### 3.2 Event Management (Admin & Read Access)
 * **FR-2.1 List Upcoming Events:** `GET /api/events` returns all non-deleted upcoming events (where `deleted_at IS NULL` and `event_date > current_time`). Past events are not automatically deleted from the database and are kept out of the upcoming bookable list (with an optional read-only past-events view).
 * **FR-2.2 Search & Filter Events:** `GET /api/events/search` supports filtering non-deleted upcoming events by:
   * `name` (partial, case-insensitive match)
@@ -37,11 +38,18 @@ A full-stack Event Ticket Booking System built with **React**, **Tailwind CSS**,
   * `category` (exact/case-insensitive match, e.g., concert, conference, sports, theatre)
   * `date range` (`fromDate` / `toDate`)
   * `price range` (`minPrice` / `maxPrice`)
-* **FR-2.3 Create Event (Admin):** `POST /api/events` creates a new event with a unique primary identifier (`id`, e.g., DB-generated `UUID`), unique `event_code`, `name`, `venue`, `category`, `event_date`, `ticket_price`, and initial seats. Both `total_seats` and `available_seats` are mandatory fields and start equal to the initial seat count.
-* **FR-2.4 Update Event (Admin):** `PUT /api/events/:id` updates an event's editable details (including `ticket_price` even when bookings exist, and `event_date` when set to a future timestamp) while preserving `event_code` uniqueness and seat capacity invariants.
+* **FR-2.3 Create Event (Admin):** `POST /api/events` creates a new event with a database-generated immutable `id` (e.g., `UUID`), unique `event_code`, `name`, `description`, `venue`, `category`, `event_date` (must be in the future), `ticket_price`, `poster_url` (optional), and initial seats. Both `total_seats` and `available_seats` are mandatory fields and start equal to the initial seat count.
+* **FR-2.4 Update Event (Admin):** `PUT /api/events/:id` updates editable event fields strictly according to the field rules and booking-state preconditions in Section 4:
+  * **Event ID (`id`):** Immutable and generated by the database; any attempt to overwrite it is ignored or rejected (`400 Bad Request`).
+  * **Name, description, category, and poster/image (`poster_url`):** Editable even when `confirmed` bookings exist, provided changes are non-empty/valid where required and do not misrepresent the event (e.g., changing category/name/poster to a completely different event type when confirmed bookings exist is rejected with `400 Bad Request` / `409 Conflict`).
+  * **Ticket price (`ticket_price`):** Editable at any time (`>= 0`). Existing bookings retain their original `unit_price` and `total_price`; the updated `ticket_price` applies only to subsequent bookings.
+  * **Event code (`event_code`):** Editable **only** when no `confirmed` bookings exist for the event, and must remain unique across events (`409 Conflict` on duplicate; `400` or `409` if modified after `confirmed` bookings exist).
+  * **Venue (`venue`), event date and time (`event_date`):** Editable **only** when no `confirmed` bookings exist, and any updated `event_date` must be in the future (`event_date > now`). Attempting to modify `venue` or `event_date` once `confirmed` bookings exist, or setting a past `event_date`, is rejected (`400 Bad Request` / `409 Conflict`).
+  * **Total seats (`total_seats`):** Can be increased or decreased, provided `total_seats` is an integer and `new_total_seats >= confirmed_tickets_count` (and `>= 0`). Reducing below confirmed tickets is rejected (`400 Bad Request`).
+  * **Available seats (`available_seats`):** System-managed; direct manual edits to `available_seats` via event update are rejected (`400 Bad Request`) and recalculated deterministically as `total_seats - confirmed_tickets_count`.
 * **FR-2.5 Delete Event (Admin):** `DELETE /api/events/:id` soft-deletes an eligible event (`deleted_at` set) subject to booking integrity rules in Section 4, while preserving booking history and event reference snapshots.
-* **FR-2.6 Reactivate Soft-Deleted Event (Admin):** `POST /api/events/:id/reactivate` (or equivalent admin action) restores a soft-deleted event (`deleted_at = NULL`) only if it is currently soft-deleted, `event_date > now`, and no `event_code` conflict exists.
-* **FR-2.7 Add / Adjust Seats (Admin):** `POST /api/events/:id/add-seats` accepts `{ "seats": <integer> }` (or seat capacity adjustment) and updates `total_seats` and `available_seats` cleanly while respecting booked seat counts and non-negative invariants.
+* **FR-2.6 Reactivate Soft-Deleted Event (Admin):** `POST /api/events/:id/reactivate` restores a soft-deleted event (`deleted_at = NULL`) only if it is currently soft-deleted, `event_date > now`, and no `event_code` conflict exists.
+* **FR-2.7 Add / Adjust Seats (Admin):** `POST /api/events/:id/add-seats` updates seat capacity safely while enforcing non-negative invariants and `new_total_seats >= confirmed_tickets_count`, recalculating `available_seats`.
 * **FR-2.8 View Event Bookings (Admin):** `GET /api/events/:id/bookings` allows an `ADMIN` to view bookings associated with a specific event.
 
 ### 3.3 Ticket Booking & Cancellation
@@ -51,41 +59,38 @@ A full-stack Event Ticket Booking System built with **React**, **Tailwind CSS**,
 
 ### 3.4 Frontend Single-Page Application (React + Tailwind CSS)
 * **FR-4.1 Auth Views:** Clean, validated Registration and Login forms with persistent session state and role-aware navigation.
-* **FR-4.2 Events Dashboard:** Accessible to both unauthenticated visitors and logged-in users; displays upcoming non-deleted events with key details (code, name, venue, category, date/time in IST, price in INR, `total_seats`, and `available_seats`), showing a `"Fully Booked"` indicator when `available_seats === 0` (and optional read-only past events visibility without auto-deletion).
+* **FR-4.2 Events Dashboard:** Accessible to both unauthenticated visitors and logged-in users; displays upcoming non-deleted events with key details (code, name, description, venue, category, poster image with fallback, date/time in IST, price in INR, `total_seats`, and `available_seats`), showing a `"Fully Booked"` indicator when `available_seats === 0` (and optional read-only past events visibility without auto-deletion).
 * **FR-4.3 Search & Filter UI:** Accessible to visitors and logged-in users; interactive controls to filter upcoming events by name, venue, category, date range, and price range.
-* **FR-4.4 Ticket Booking Flow:** For authenticated users, provides a `"Book"` button on each event allowing selection of ticket count (disabled when `available_seats === 0` or the event has already started). For unauthenticated visitors, either displays a clear notice/prompt (e.g., `"Log in or create an account to book"`) or prompts them to log in / register when attempting to book.
+* **FR-4.4 Ticket Booking Flow:** For authenticated users, provides a `"Book"` button on each event allowing selection of ticket count (disabled when `available_seats === 0` or the event has already started). For unauthenticated visitors, displays a clear notice/prompt (e.g., `"Log in or create an account to book"`) or prompts them to log in / register when attempting to book.
 * **FR-4.5 My Bookings Page:** Lists both `confirmed` and `cancelled` bookings for the logged-in user, displaying ticket count, booked `unit_price` and `total_price` in INR, original booking timestamp (`booked_at` in IST), cancellation timestamp (`cancelled_at` in IST) when applicable, current/updated event schedule in IST, and a "Cancel" button enabled only for the booking owner on `confirmed` bookings before event start. If an event was deleted by an admin, displays `"Event deleted by administrator"` or `"This event no longer exists"` while preserving booking history.
-* **FR-4.6 Admin Management UI:** Admin-only forms/modals to create events, edit existing events (including price and schedule updates), reactivate soft-deleted events, delete events, add/adjust seats, and view event bookings.
+* **FR-4.6 Admin Management UI:** Admin-only forms/modals to create events, edit existing events respecting field locks/permissions, reactivate soft-deleted events, delete events, add/adjust seats, and view event bookings.
 
 ---
 
 ## 4. Business Rules & Domain Invariants
 
 * **BR-1 Identifiers & Unique Event Code:**
-  * Every event has a unique primary identifier `id` (e.g., DB-generated `UUID`) and a unique business `event_code` (normalized e.g. trimmed/case-insensitive comparison).
-  * Creating an event with an existing `event_code` or updating an event to collide with another event's `event_code` must be rejected (`409 Conflict`) without altering stored data.
+  * Every event has a database-generated immutable primary key `id` (`UUID`) and a unique business `event_code` (normalized e.g. trimmed/case-insensitive comparison).
+  * Creating an event with an existing `event_code` or updating an event to collide with another event's `event_code` is rejected (`409 Conflict`) without altering stored data.
+  * Once an event has `confirmed` bookings, `event_code` cannot be modified (`400 Bad Request` / `409 Conflict`).
 * **BR-2 Ticket Count & Seat Capacity Invariants:**
-  * Both `total_seats` and `available_seats` are mandatory on events and represent distinct values (`total_seats` = total configured capacity; `available_seats` = remaining bookable seats).
-  * Requested `tickets` must be a positive integer (`Number.isInteger(tickets) && tickets >= 1`).
-  * Requested `tickets` must not exceed `available_seats`.
-  * Invalid inputs (zero, negative, decimal, non-numeric, or exceeding `available_seats`) must be rejected (`400 Bad Request`), and `available_seats` must remain unchanged.
+  * Both `total_seats` and `available_seats` are mandatory on events and represent distinct values (`total_seats` = configured total capacity; `available_seats` = remaining bookable seats, system-managed as `total_seats - confirmed_tickets_count`).
+  * Direct edits to `available_seats` via event update payloads are rejected (`400 Bad Request`).
+  * Seat capacity updates must keep `total_seats` an integer `>= 0` and `>= confirmed_tickets_count` (total tickets across `confirmed` bookings); rejecting (`400 Bad Request`) any reduction below confirmed tickets.
+  * Booking `tickets` must be a positive integer (`Number.isInteger(tickets) && tickets >= 1`) and `<= available_seats`. Invalid requests return `400 Bad Request` without changing `available_seats`.
 * **BR-3 Event Timing & Schedule Updates:**
   * An event whose `event_date <= now` cannot be booked (`400 Bad Request`).
   * Creating an event with a past `event_date` is rejected (`400 Bad Request`).
-  * Admins may update `event_date` to a new future timestamp even when bookings exist; existing bookings retain their original price/ticket snapshots, cancellation eligibility uses the updated `event_date`, and schedule updates are surfaced clearly in the UI.
-* **BR-4 Price Updates & Immutable Booking Snapshot:**
-  * Administrators may update an event's `ticket_price` even when bookings already exist.
-  * Every booking persists `user_id`, `event_id`, `tickets_count`, `unit_price` (event `ticket_price` at booking time), `total_price` (`unit_price * tickets_count`), `booked_at` timestamp, and `status` (`'confirmed'`).
-  * Subsequent bookings use the updated `ticket_price`, while existing bookings keep their original `unit_price`, `total_price`, and `booked_at`—even after cancellation.
+  * `venue` and `event_date` can be updated only when **no `confirmed` bookings exist**, and any updated `event_date` must be strictly in the future (`event_date > now`). Attempting to change `venue` or `event_date` when `confirmed` bookings exist—or setting a past `event_date`—is rejected (`400 Bad Request` / `409 Conflict`).
+* **BR-4 Content Integrity on Updates & Price Snapshot:**
+  * `name`, `description`, `category`, and `poster_url` may be updated even when `confirmed` bookings exist only if they remain valid and do not misrepresent the event (rejecting non-representational/contradictory changes when bookings exist with `400 Bad Request` / `409 Conflict`, and rejecting invalid/malformed URLs or empty required fields with `400 Bad Request`).
+  * `ticket_price` may be updated at any time (`>= 0`). Existing bookings keep their original `unit_price`, `total_price`, and `booked_at` (even after cancellation); new bookings use the updated `ticket_price`.
 * **BR-5 Cancellation Ownership, Timing, History & Idempotency Guard:**
   * Only the user who created the booking can cancel it (`403 Forbidden` if attempted by another user, including an `ADMIN`).
   * Cancellation is permitted only before the event starts (`event.event_date > now`); once started, cancellation is rejected (`400 Bad Request`).
-  * Cancelling transitions `status` from `'confirmed'` to `'cancelled'`, sets `cancelled_at`, and increments `event.available_seats` by `booking.tickets_count` (up to `total_seats`), while preserving `unit_price`, `total_price`, and `booked_at`.
+  * Cancelling transitions `status` from `'confirmed'` to `'cancelled'`, sets `cancelled_at`, and increments `event.available_seats` by `booking.tickets_count` (matching `total_seats - remaining_confirmed_tickets`), while preserving `unit_price`, `total_price`, and `booked_at`.
   * A booking with `status === 'cancelled'` cannot be cancelled a second time (`400 Bad Request` / `409 Conflict`).
-* **BR-6 Seat Capacity Changes (Increase & Decrease):**
-  * Seat additions (`POST /api/events/:id/add-seats`) require a positive integer (`>= 1`) and increase `total_seats` and `available_seats` by that count.
-  * Any capacity reduction must keep `new_total_seats >= 0` and `new_total_seats >= booked_seats` (already-booked seats), updating `available_seats` to `new_total_seats - booked_seats` and rejecting (`400 Bad Request`) any reduction below booked seats.
-* **BR-7 Event Deletion Integrity, Soft-Delete & Reactivation:**
+* **BR-6 Event Deletion Integrity, Soft-Delete & Reactivation:**
   * Event deletion is blocked (`409 Conflict`) if any `confirmed` bookings exist for that event, avoiding arbitrary seat-count or percentage thresholds.
   * When an event is deleted (and no `confirmed` bookings block it), `deleted_at` is set and event summary fields are snapshotted on bookings so cancelled/historical bookings retain their financial and timestamp history and the UI displays `"Event deleted by administrator"` / `"This event no longer exists"`.
   * Reactivating a soft-deleted event is permitted only when currently soft-deleted, `event_date > now`, and no `event_code` conflict exists.
@@ -94,7 +99,7 @@ A full-stack Event Ticket Booking System built with **React**, **Tailwind CSS**,
 
 ## 5. Non-Functional Requirements
 
-* **NFR-1 Data Persistence & Atomicity:** All state lives in PostgreSQL. Booking creation, seat deduction, seat restoration on cancellation, seat/capacity updates, soft-deletion, and reactivation execute inside atomic database transactions with row-level locking (`SELECT ... FOR UPDATE`) to prevent race conditions and overbooking.
+* **NFR-1 Data Persistence & Atomicity:** All state lives in PostgreSQL. Booking creation, seat deduction, seat restoration on cancellation, event updates, seat/capacity adjustments, soft-deletion, and reactivation execute inside atomic database transactions with row-level locking (`SELECT ... FOR UPDATE`) to prevent race conditions and overbooking.
 * **NFR-2 Timezone & Currency Consistency:** Timestamps use `TIMESTAMPTZ` and format/display in `IST` (`Asia/Kolkata`, `UTC+05:30`); currency displays in `INR` (`₹`).
 * **NFR-3 Security:**
   * Passwords hashed using `bcrypt` (cost factor >= 10).
@@ -123,7 +128,7 @@ A full-stack Event Ticket Booking System built with **React**, **Tailwind CSS**,
 
 * **AC-01 (Auth):** Registering with a unique email succeeds (`201`) and returns a valid JWT with `role: "USER"`; duplicate emails fail (`409`). Logging in with valid credentials returns a JWT (`200`); invalid password returns `401`.
 * **AC-02 (RBAC):** Calling `POST /api/events` without a token returns `401`; calling with a `USER` token returns `403`; calling with an `ADMIN` token creates the event (`201`) with `total_seats` and `available_seats` set to the initial seat count.
-* **AC-03 (Unique Code):** Creating or updating an event with an already-used `event_code` returns `409` and leaves existing events untouched.
+* **AC-03 (Unique Code & Update Rules):** Creating or updating an event with an already-used `event_code` returns `409`. Modifying `event_code`, `venue`, or `event_date` when `confirmed` bookings exist—or editing `available_seats` directly—is rejected (`400`/`409`). Updating `ticket_price` works anytime and affects only new bookings.
 * **AC-04 (Search & Visitor Browsing):** Unauthenticated visitors and authenticated users can view upcoming events (`GET /api/events`) and search/filter (`GET /api/events/search`) by single and combined criteria (name, venue, category, date range, price range).
 * **AC-05 (Booking Validation):** Booking `0`, `-1`, `1.5`, or `available_seats + 1` tickets returns `400` and does not change `available_seats`.
 * **AC-06 (Past Event):** Attempting to book an event where `event_date <= now` returns `400`.
