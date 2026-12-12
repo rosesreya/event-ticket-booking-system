@@ -1,5 +1,12 @@
-import { DuplicateEmailError, ValidationError } from './errors.js';
-import type { PasswordHasher, RegisterInput, UserProfile, UserStore } from './types.js';
+import { DuplicateEmailError, UnauthorizedError, ValidationError } from './errors.js';
+import type {
+  LoginInput,
+  PasswordHasher,
+  RegisterInput,
+  UserProfile,
+  UserRecord,
+  UserStore,
+} from './types.js';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const WHITESPACE_REGEX = /\s/;
@@ -36,6 +43,11 @@ function validatePassword(password: string): void {
   if (!SPECIAL_CHAR_REGEX.test(password)) {
     throw new ValidationError('Password must contain at least one special character');
   }
+}
+
+function toUserProfile(user: UserRecord): UserProfile {
+  const { passwordHash: _omitted, ...profile } = user;
+  return profile;
 }
 
 export class AuthService {
@@ -75,7 +87,22 @@ export class AuthService {
       address,
     });
 
-    const { passwordHash: _omitted, ...profile } = created;
-    return profile;
+    return toUserProfile(created);
+  }
+
+  async login(input: LoginInput): Promise<UserProfile> {
+    const normalizedEmail = input.email.trim().toLowerCase();
+    const user = await this.userStore.findByEmail(normalizedEmail);
+
+    if (!user) {
+      throw new UnauthorizedError();
+    }
+
+    const isValid = await this.passwordHasher.compare(input.password, user.passwordHash);
+    if (!isValid) {
+      throw new UnauthorizedError();
+    }
+
+    return toUserProfile(user);
   }
 }

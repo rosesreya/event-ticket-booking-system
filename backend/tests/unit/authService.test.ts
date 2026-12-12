@@ -1,5 +1,5 @@
 import { AuthService } from '../../src/domain/authService.js';
-import { DuplicateEmailError, ValidationError } from '../../src/domain/errors.js';
+import { DuplicateEmailError, UnauthorizedError, ValidationError } from '../../src/domain/errors.js';
 import type { PasswordHasher, UserRecord, UserStore } from '../../src/domain/types.js';
 
 function createFakeUserStore(initialUsers: UserRecord[] = []) {
@@ -231,6 +231,79 @@ describe('AuthService - Basic Registration', () => {
     expect(withoutOptional.address).toBeNull();
     expect(createdUsers[1].phoneNumber).toBeNull();
     expect(createdUsers[1].address).toBeNull();
+  });
+
+  it('authenticates a valid user with normalized email and returns UserProfile without passwordHash', async () => {
+    const existingUser: UserRecord = {
+      id: 'usr-1',
+      name: 'Sreya Rose',
+      email: 'sreya.rose@example.com',
+      passwordHash: '$2b$10$hashedPassword123!',
+      role: 'USER',
+      phoneNumber: '+91-9876543210',
+      address: 'Kochi, Kerala',
+      createdAt: new Date('2026-12-10T10:00:00+05:30'),
+    };
+    const { store } = createFakeUserStore([existingUser]);
+    const hasher = createFakeHasher();
+    hasher.compare.mockResolvedValue(true);
+    const service = new AuthService(store, hasher);
+
+    const profile = await service.login({
+      email: '  SREYA.ROSE@EXAMPLE.COM  ',
+      password: 'Password123!',
+    });
+
+    expect(hasher.compare).toHaveBeenCalledTimes(1);
+    expect(hasher.compare).toHaveBeenCalledWith('Password123!', '$2b$10$hashedPassword123!');
+    expect(profile).toEqual({
+      id: 'usr-1',
+      name: 'Sreya Rose',
+      email: 'sreya.rose@example.com',
+      role: 'USER',
+      phoneNumber: '+91-9876543210',
+      address: 'Kochi, Kerala',
+      createdAt: new Date('2026-12-10T10:00:00+05:30'),
+    });
+    expect('passwordHash' in profile).toBe(false);
+  });
+
+  it('throws UnauthorizedError when email does not exist', async () => {
+    const { store } = createFakeUserStore([]);
+    const hasher = createFakeHasher();
+    const service = new AuthService(store, hasher);
+
+    await expect(
+      service.login({
+        email: 'unknown@example.com',
+        password: 'Password123!',
+      })
+    ).rejects.toThrow(UnauthorizedError);
+
+    expect(hasher.compare).not.toHaveBeenCalled();
+  });
+
+  it('throws UnauthorizedError when password does not match', async () => {
+    const existingUser: UserRecord = {
+      id: 'usr-1',
+      name: 'Sreya Rose',
+      email: 'sreya.rose@example.com',
+      passwordHash: '$2b$10$hashedPassword123!',
+      role: 'USER',
+      phoneNumber: null,
+      address: null,
+      createdAt: new Date('2026-12-10T10:00:00+05:30'),
+    };
+    const { store } = createFakeUserStore([existingUser]);
+    const hasher = createFakeHasher();
+    const service = new AuthService(store, hasher);
+
+    await expect(
+      service.login({
+        email: 'sreya.rose@example.com',
+        password: 'WrongPassword123!',
+      })
+    ).rejects.toThrow(UnauthorizedError);
   });
 
 });

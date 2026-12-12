@@ -26,3 +26,8 @@ export class DuplicateEmailError extends ConflictError {
     super(message, 'DUPLICATE_EMAIL');
   }
 }
+export class UnauthorizedError extends DomainError {
+  constructor(message = 'Invalid email or password') {
+    super(message, 401, 'UNAUTHORIZED');
+  }
+}
