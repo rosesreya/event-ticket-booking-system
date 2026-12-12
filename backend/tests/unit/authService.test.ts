@@ -77,4 +77,32 @@ describe('AuthService - Basic Registration', () => {
       expect(createdUsers).toHaveLength(0);
     }
   );
+
+  it.each([
+    '',
+    '   ',
+    'sreya.example.com',
+    'sreya@',
+    '@example.com',
+    'sreya@domain',
+    'sreya rose@example.com',
+  ])(
+    'rejects invalid email %j with ValidationError without hashing or persisting',
+    async (invalidEmail) => {
+      const { store, createdUsers } = createFakeUserStore();
+      const hasher = createFakeHasher();
+      const service = new AuthService(store, hasher);
+
+      await expect(
+        service.register({
+          name: 'Sreya Rose',
+          email: invalidEmail,
+          password: 'Password123!',
+        })
+      ).rejects.toThrow(ValidationError);
+
+      expect(hasher.hash).not.toHaveBeenCalled();
+      expect(createdUsers).toHaveLength(0);
+    }
+  );
 });
