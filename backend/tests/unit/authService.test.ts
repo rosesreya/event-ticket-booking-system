@@ -105,4 +105,53 @@ describe('AuthService - Basic Registration', () => {
       expect(createdUsers).toHaveLength(0);
     }
   );
+
+  it.each(['Password123!', 'Pass123!', 'Sreya@2026#'])(
+    'accepts valid password %j without altering it',
+    async (validPassword) => {
+      const { store, createdUsers } = createFakeUserStore();
+      const hasher = createFakeHasher();
+      const service = new AuthService(store, hasher);
+
+      await service.register({
+        name: 'Sreya Rose',
+        email: 'sreya.rose@example.com',
+        password: validPassword,
+      });
+
+      expect(hasher.hash).toHaveBeenCalledWith(validPassword);
+      expect(createdUsers).toHaveLength(1);
+    }
+  );
+
+  it.each([
+    'Pass 123!',
+    ' Password123!',
+    'Password123! ',
+    'Pass\t123!',
+    'Pass\n123!',
+    'Pass1!',
+    'password123!',
+    'PASSWORD123!',
+    'Password!@#',
+    'Password123',
+  ])(
+    'rejects invalid password %j with ValidationError without hashing or persisting',
+    async (invalidPassword) => {
+      const { store, createdUsers } = createFakeUserStore();
+      const hasher = createFakeHasher();
+      const service = new AuthService(store, hasher);
+
+      await expect(
+        service.register({
+          name: 'Sreya Rose',
+          email: 'sreya.rose@example.com',
+          password: invalidPassword,
+        })
+      ).rejects.toThrow(ValidationError);
+
+      expect(hasher.hash).not.toHaveBeenCalled();
+      expect(createdUsers).toHaveLength(0);
+    }
+  );
 });
