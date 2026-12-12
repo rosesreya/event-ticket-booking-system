@@ -6,6 +6,8 @@ export interface UserRecord {
   email: string;
   passwordHash: string;
   role: UserRole;
+  phoneNumber: string | null;
+  address: string | null;
   createdAt: Date;
 }
 
@@ -15,10 +17,18 @@ export interface RegisterInput {
   name: string;
   email: string;
   password: string;
+  phoneNumber?: string | null;
+  address?: string | null;
+}
+
+export interface LoginInput {
+  email: string;
+  password: string;
 }
 
 export interface PasswordHasher {
   hash(plainText: string): Promise<string>;
+  compare(plainText: string, hash: string): Promise<boolean>;
 }
 
 export interface UserStore {

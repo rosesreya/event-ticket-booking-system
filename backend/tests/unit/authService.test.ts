@@ -37,9 +37,11 @@ function createFakeUserStore(initialUsers: UserRecord[] = []) {
 
 function createFakeHasher(): PasswordHasher & {
   hash: jest.Mock<Promise<string>, [string]>;
+  compare: jest.Mock<Promise<boolean>, [string, string]>;
 } {
   return {
     hash: jest.fn(async (plainText: string) => `hashed:${plainText}`),
+    compare: jest.fn(async (plainText: string, hash: string) => hash === `hashed:${plainText}`),
   };
 }
 
@@ -64,6 +66,8 @@ describe('AuthService - Basic Registration', () => {
       email: 'sreya.rose@example.com',
       passwordHash: 'hashed:Password123!',
       role: 'USER',
+      phoneNumber: null,
+      address: null,
     });
 
     expect(profile.id).toBe('usr-1');
@@ -177,6 +181,8 @@ describe('AuthService - Basic Registration', () => {
       email: 'sreya.rose@example.com',
       passwordHash: 'hashed:Password123!',
       role: 'USER',
+       phoneNumber: null,
+        address: null,
       createdAt: new Date('2026-12-10T10:00:00+05:30'),
     };
     const { store, createdUsers } = createFakeUserStore([existingUser]);
@@ -194,4 +200,37 @@ describe('AuthService - Basic Registration', () => {
     expect(hasher.hash).not.toHaveBeenCalled();
     expect(createdUsers).toHaveLength(0);
   });
+
+  it('persists trimmed phoneNumber and address when provided, and defaults omitted or blank optional fields to null', async () => {
+    const { store, createdUsers } = createFakeUserStore();
+    const hasher = createFakeHasher();
+    const service = new AuthService(store, hasher);
+
+    const withOptional = await service.register({
+      name: 'Sreya Rose',
+      email: 'sreya.rose@example.com',
+      password: 'Password123!',
+      phoneNumber: '  +91-9876543210  ',
+      address: '  MG Road, Kochi  ',
+    });
+
+    expect(withOptional.phoneNumber).toBe('+91-9876543210');
+    expect(withOptional.address).toBe('MG Road, Kochi');
+    expect(createdUsers[0].phoneNumber).toBe('+91-9876543210');
+    expect(createdUsers[0].address).toBe('MG Road, Kochi');
+
+    const withoutOptional = await service.register({
+      name: 'Sreya Rose',
+      email: 'sreya.two@example.com',
+      password: 'Password123!',
+      phoneNumber: '   ',
+      address: null,
+    });
+
+    expect(withoutOptional.phoneNumber).toBeNull();
+    expect(withoutOptional.address).toBeNull();
+    expect(createdUsers[1].phoneNumber).toBeNull();
+    expect(createdUsers[1].address).toBeNull();
+  });
+
 });

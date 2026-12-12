@@ -9,6 +9,14 @@ const DIGIT_REGEX = /[0-9]/;
 const SPECIAL_CHAR_REGEX = /[^A-Za-z0-9\s]/;
 const MIN_PASSWORD_LENGTH = 8;
 
+function normalizeOptionalField(value?: string | null): string | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 function validatePassword(password: string): void {
   if (WHITESPACE_REGEX.test(password)) {
     throw new ValidationError('Password must not contain whitespace');
@@ -48,17 +56,23 @@ export class AuthService {
     }
 
     validatePassword(input.password);
+
     const existingUser = await this.userStore.findByEmail(email);
     if (existingUser) {
       throw new DuplicateEmailError();
     }
+
     const passwordHash = await this.passwordHasher.hash(input.password);
+    const phoneNumber = normalizeOptionalField(input.phoneNumber);
+    const address = normalizeOptionalField(input.address);
 
     const created = await this.userStore.create({
       name,
       email,
       passwordHash,
       role: 'USER',
+      phoneNumber,
+      address,
     });
 
     const { passwordHash: _omitted, ...profile } = created;
