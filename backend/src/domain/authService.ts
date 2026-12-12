@@ -1,4 +1,4 @@
-import { ValidationError } from './errors.js';
+import { DuplicateEmailError, ValidationError } from './errors.js';
 import type { PasswordHasher, RegisterInput, UserProfile, UserStore } from './types.js';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -48,7 +48,10 @@ export class AuthService {
     }
 
     validatePassword(input.password);
-
+    const existingUser = await this.userStore.findByEmail(email);
+    if (existingUser) {
+      throw new DuplicateEmailError();
+    }
     const passwordHash = await this.passwordHasher.hash(input.password);
 
     const created = await this.userStore.create({

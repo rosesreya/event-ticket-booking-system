@@ -14,3 +14,15 @@ export class ValidationError extends DomainError {
     super(message, 400, 'VALIDATION_ERROR');
   }
 }
+
+export class ConflictError extends DomainError {
+  constructor(message: string, code = 'CONFLICT') {
+    super(message, 409, code);
+  }
+}
+
+export class DuplicateEmailError extends ConflictError {
+  constructor(message = 'An account with this email already exists') {
+    super(message, 'DUPLICATE_EMAIL');
+  }
+}

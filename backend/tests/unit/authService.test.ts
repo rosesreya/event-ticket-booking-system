@@ -1,23 +1,38 @@
 import { AuthService } from '../../src/domain/authService.js';
-import { ValidationError } from '../../src/domain/errors.js';
+import { DuplicateEmailError, ValidationError } from '../../src/domain/errors.js';
 import type { PasswordHasher, UserRecord, UserStore } from '../../src/domain/types.js';
 
-function createFakeUserStore() {
+function createFakeUserStore(initialUsers: UserRecord[] = []) {
+  const users: UserRecord[] = initialUsers.map((user) => ({ ...user }));
   const createdUsers: Array<Omit<UserRecord, 'id' | 'createdAt'>> = [];
   let seq = 1;
 
   const store: UserStore = {
+    async findByEmail(email) {
+      const normalizedEmail = email.trim().toLowerCase();
+
+      const existingUser = users.find(
+        (user) => user.email.trim().toLowerCase() === normalizedEmail
+      );
+
+      return existingUser ? { ...existingUser } : null;
+    },
+
     async create(data) {
-      createdUsers.push(data);
-      return {
+      const created: UserRecord = {
         ...data,
         id: `usr-${seq++}`,
         createdAt: new Date('2026-12-12T20:28:00+05:30'),
       };
+
+      users.push({ ...created });
+      createdUsers.push({ ...data });
+
+      return created;
     },
   };
 
-  return { store, createdUsers };
+  return { store, users, createdUsers };
 }
 
 function createFakeHasher(): PasswordHasher & {
@@ -154,4 +169,29 @@ describe('AuthService - Basic Registration', () => {
       expect(createdUsers).toHaveLength(0);
     }
   );
+
+  it('rejects duplicate email case-insensitively with DuplicateEmailError without hashing or creating', async () => {
+    const existingUser: UserRecord = {
+      id: 'usr-existing',
+      name: 'Sreya Rose',
+      email: 'sreya.rose@example.com',
+      passwordHash: 'hashed:Password123!',
+      role: 'USER',
+      createdAt: new Date('2026-12-10T10:00:00+05:30'),
+    };
+    const { store, createdUsers } = createFakeUserStore([existingUser]);
+    const hasher = createFakeHasher();
+    const service = new AuthService(store, hasher);
+
+    await expect(
+      service.register({
+        name: 'Sreya Rose',
+        email: '  SREYA.ROSE@EXAMPLE.COM  ',
+        password: 'AnotherPassword123!',
+      })
+    ).rejects.toThrow(DuplicateEmailError);
+
+    expect(hasher.hash).not.toHaveBeenCalled();
+    expect(createdUsers).toHaveLength(0);
+  });
 });

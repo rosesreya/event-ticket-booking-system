@@ -22,5 +22,6 @@ export interface PasswordHasher {
 }
 
 export interface UserStore {
+  findByEmail(email: string): Promise<UserRecord | null>;
   create(user: Omit<UserRecord, 'id' | 'createdAt'>): Promise<UserRecord>;
 }
