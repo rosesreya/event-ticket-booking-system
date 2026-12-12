@@ -1,4 +1,5 @@
 import type { PasswordHasher, RegisterInput, UserProfile, UserStore } from './types.js';
+import { ValidationError } from './errors.js';
 
 export class AuthService {
   constructor(
@@ -8,6 +9,9 @@ export class AuthService {
 
   async register(input: RegisterInput): Promise<UserProfile> {
     const name = input.name.trim();
+    if (!name) {
+      throw new ValidationError('Name is required');
+    }
     const email = input.email.trim().toLowerCase();
     const passwordHash = await this.passwordHasher.hash(input.password);
 

@@ -1,4 +1,5 @@
 import { AuthService } from '../../src/domain/authService.js';
+import { ValidationError } from '../../src/domain/errors.js';
 import type { PasswordHasher, UserRecord, UserStore } from '../../src/domain/types.js';
 
 function createFakeUserStore() {
@@ -56,4 +57,24 @@ describe('AuthService - Basic Registration', () => {
     expect(profile.role).toBe('USER');
     expect('passwordHash' in profile).toBe(false);
   });
+
+  it.each(['', '   '])(
+    'rejects blank name %j with ValidationError without hashing or persisting',
+    async (blankName) => {
+      const { store, createdUsers } = createFakeUserStore();
+      const hasher = createFakeHasher();
+      const service = new AuthService(store, hasher);
+
+      await expect(
+        service.register({
+          name: blankName,
+          email: 'ananya@example.com',
+          password: 'Password123!',
+        })
+      ).rejects.toThrow(ValidationError);
+
+      expect(hasher.hash).not.toHaveBeenCalled();
+      expect(createdUsers).toHaveLength(0);
+    }
+  );
 });
