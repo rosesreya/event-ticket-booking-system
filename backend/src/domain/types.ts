@@ -35,3 +35,20 @@ export interface UserStore {
   findByEmail(email: string): Promise<UserRecord | null>;
   create(user: Omit<UserRecord, 'id' | 'createdAt'>): Promise<UserRecord>;
 }
+
+export interface AccessTokenPayload {
+  sub: string;
+  role: UserRole;
+  email: string;
+}
+
+export interface TokenGenerator {
+  generateAccessToken(payload: AccessTokenPayload): Promise<string> | string;
+}
+export interface LoginResult {
+  user: UserProfile;
+  accessToken: string;
+}
+export interface TokenVerifier {
+  verifyAccessToken(token: string): Promise<AccessTokenPayload> | AccessTokenPayload;
+}
