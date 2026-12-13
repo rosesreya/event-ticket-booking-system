@@ -1,6 +1,18 @@
+
 import { AuthService } from '../../src/domain/authService.js';
-import { DuplicateEmailError, UnauthorizedError, ValidationError } from '../../src/domain/errors.js';
-import type { PasswordHasher, UserRecord, UserStore } from '../../src/domain/types.js';
+import {
+  DuplicateEmailError,
+  UnauthorizedError,
+  ValidationError,
+} from '../../src/domain/errors.js';
+
+import type {
+  AccessTokenPayload,
+  PasswordHasher,
+  TokenGenerator,
+  UserRecord,
+  UserStore,
+} from '../../src/domain/types.js';
 
 function createFakeUserStore(initialUsers: UserRecord[] = []) {
   const users: UserRecord[] = initialUsers.map((user) => ({ ...user }));
@@ -41,7 +53,21 @@ function createFakeHasher(): PasswordHasher & {
 } {
   return {
     hash: jest.fn(async (plainText: string) => `hashed:${plainText}`),
-    compare: jest.fn(async (plainText: string, hash: string) => hash === `hashed:${plainText}`),
+
+    compare: jest.fn(
+      async (plainText: string, hash: string) => hash === `hashed:${plainText}`
+    ),
+  };
+}
+
+function createFakeTokenGenerator(): TokenGenerator & {
+  generateAccessToken: jest.Mock<string, [AccessTokenPayload]>;
+} {
+  return {
+    generateAccessToken: jest.fn(
+      (payload: AccessTokenPayload) =>
+        `token:${payload.sub}:${payload.role}:${payload.email}`
+    ),
   };
 }
 
@@ -49,7 +75,9 @@ describe('AuthService - Basic Registration', () => {
   it('registers a user with trimmed name, lowercase email, hashed password, USER role, and omits passwordHash', async () => {
     const { store, createdUsers } = createFakeUserStore();
     const hasher = createFakeHasher();
-    const service = new AuthService(store, hasher);
+    const tokenGenerator = createFakeTokenGenerator();
+
+    const service = new AuthService(store, hasher, tokenGenerator);
 
     const profile = await service.register({
       name: '  Sreya Rose  ',
@@ -61,6 +89,7 @@ describe('AuthService - Basic Registration', () => {
     expect(hasher.hash).toHaveBeenCalledWith('Password123!');
 
     expect(createdUsers).toHaveLength(1);
+
     expect(createdUsers[0]).toEqual({
       name: 'Sreya Rose',
       email: 'sreya.rose@example.com',
@@ -82,7 +111,9 @@ describe('AuthService - Basic Registration', () => {
     async (blankName) => {
       const { store, createdUsers } = createFakeUserStore();
       const hasher = createFakeHasher();
-      const service = new AuthService(store, hasher);
+      const tokenGenerator = createFakeTokenGenerator();
+
+      const service = new AuthService(store, hasher, tokenGenerator);
 
       await expect(
         service.register({
@@ -110,7 +141,9 @@ describe('AuthService - Basic Registration', () => {
     async (invalidEmail) => {
       const { store, createdUsers } = createFakeUserStore();
       const hasher = createFakeHasher();
-      const service = new AuthService(store, hasher);
+      const tokenGenerator = createFakeTokenGenerator();
+
+      const service = new AuthService(store, hasher, tokenGenerator);
 
       await expect(
         service.register({
@@ -130,7 +163,9 @@ describe('AuthService - Basic Registration', () => {
     async (validPassword) => {
       const { store, createdUsers } = createFakeUserStore();
       const hasher = createFakeHasher();
-      const service = new AuthService(store, hasher);
+      const tokenGenerator = createFakeTokenGenerator();
+
+      const service = new AuthService(store, hasher, tokenGenerator);
 
       await service.register({
         name: 'Sreya Rose',
@@ -159,7 +194,9 @@ describe('AuthService - Basic Registration', () => {
     async (invalidPassword) => {
       const { store, createdUsers } = createFakeUserStore();
       const hasher = createFakeHasher();
-      const service = new AuthService(store, hasher);
+      const tokenGenerator = createFakeTokenGenerator();
+
+      const service = new AuthService(store, hasher, tokenGenerator);
 
       await expect(
         service.register({
@@ -181,13 +218,16 @@ describe('AuthService - Basic Registration', () => {
       email: 'sreya.rose@example.com',
       passwordHash: 'hashed:Password123!',
       role: 'USER',
-       phoneNumber: null,
-        address: null,
+      phoneNumber: null,
+      address: null,
       createdAt: new Date('2026-12-10T10:00:00+05:30'),
     };
+
     const { store, createdUsers } = createFakeUserStore([existingUser]);
     const hasher = createFakeHasher();
-    const service = new AuthService(store, hasher);
+    const tokenGenerator = createFakeTokenGenerator();
+
+    const service = new AuthService(store, hasher, tokenGenerator);
 
     await expect(
       service.register({
@@ -204,7 +244,9 @@ describe('AuthService - Basic Registration', () => {
   it('persists trimmed phoneNumber and address when provided, and defaults omitted or blank optional fields to null', async () => {
     const { store, createdUsers } = createFakeUserStore();
     const hasher = createFakeHasher();
-    const service = new AuthService(store, hasher);
+    const tokenGenerator = createFakeTokenGenerator();
+
+    const service = new AuthService(store, hasher, tokenGenerator);
 
     const withOptional = await service.register({
       name: 'Sreya Rose',
@@ -244,19 +286,28 @@ describe('AuthService - Basic Registration', () => {
       address: 'Kochi, Kerala',
       createdAt: new Date('2026-12-10T10:00:00+05:30'),
     };
+
     const { store } = createFakeUserStore([existingUser]);
     const hasher = createFakeHasher();
-    hasher.compare.mockResolvedValue(true);
-    const service = new AuthService(store, hasher);
+    const tokenGenerator = createFakeTokenGenerator();
 
-    const profile = await service.login({
+    hasher.compare.mockResolvedValue(true);
+
+    const service = new AuthService(store, hasher, tokenGenerator);
+
+    const result = await service.login({
       email: '  SREYA.ROSE@EXAMPLE.COM  ',
       password: 'Password123!',
     });
 
     expect(hasher.compare).toHaveBeenCalledTimes(1);
-    expect(hasher.compare).toHaveBeenCalledWith('Password123!', '$2b$10$hashedPassword123!');
-    expect(profile).toEqual({
+
+    expect(hasher.compare).toHaveBeenCalledWith(
+      'Password123!',
+      '$2b$10$hashedPassword123!'
+    );
+
+    expect(result.user).toEqual({
       id: 'usr-1',
       name: 'Sreya Rose',
       email: 'sreya.rose@example.com',
@@ -265,13 +316,20 @@ describe('AuthService - Basic Registration', () => {
       address: 'Kochi, Kerala',
       createdAt: new Date('2026-12-10T10:00:00+05:30'),
     });
-    expect('passwordHash' in profile).toBe(false);
+
+    expect(result.accessToken).toBe(
+      'token:usr-1:USER:sreya.rose@example.com'
+    );
+
+    expect('passwordHash' in result.user).toBe(false);
   });
 
   it('throws UnauthorizedError when email does not exist', async () => {
     const { store } = createFakeUserStore([]);
     const hasher = createFakeHasher();
-    const service = new AuthService(store, hasher);
+    const tokenGenerator = createFakeTokenGenerator();
+
+    const service = new AuthService(store, hasher, tokenGenerator);
 
     await expect(
       service.login({
@@ -281,6 +339,7 @@ describe('AuthService - Basic Registration', () => {
     ).rejects.toThrow(UnauthorizedError);
 
     expect(hasher.compare).not.toHaveBeenCalled();
+    expect(tokenGenerator.generateAccessToken).not.toHaveBeenCalled();
   });
 
   it('throws UnauthorizedError when password does not match', async () => {
@@ -294,9 +353,12 @@ describe('AuthService - Basic Registration', () => {
       address: null,
       createdAt: new Date('2026-12-10T10:00:00+05:30'),
     };
+
     const { store } = createFakeUserStore([existingUser]);
     const hasher = createFakeHasher();
-    const service = new AuthService(store, hasher);
+    const tokenGenerator = createFakeTokenGenerator();
+
+    const service = new AuthService(store, hasher, tokenGenerator);
 
     await expect(
       service.login({
@@ -304,6 +366,85 @@ describe('AuthService - Basic Registration', () => {
         password: 'WrongPassword123!',
       })
     ).rejects.toThrow(UnauthorizedError);
+
+    expect(tokenGenerator.generateAccessToken).not.toHaveBeenCalled();
   });
 
+  it('returns user profile and accessToken on successful login without passwordHash', async () => {
+    const existingUser: UserRecord = {
+      id: 'usr-1',
+      name: 'Sreya Rose',
+      email: 'sreya.rose@example.com',
+      passwordHash: '$2b$10$hashedPassword123!',
+      role: 'USER',
+      phoneNumber: '+91-9876543210',
+      address: 'Kochi, Kerala',
+      createdAt: new Date('2026-12-10T10:00:00+05:30'),
+    };
+
+    const { store } = createFakeUserStore([existingUser]);
+    const hasher = createFakeHasher();
+    const tokenGenerator = createFakeTokenGenerator();
+
+    hasher.compare.mockResolvedValue(true);
+
+    const service = new AuthService(store, hasher, tokenGenerator);
+
+    const result = await service.login({
+      email: '  SREYA.ROSE@EXAMPLE.COM  ',
+      password: 'Password123!',
+    });
+
+    expect(tokenGenerator.generateAccessToken).toHaveBeenCalledTimes(1);
+
+    expect(tokenGenerator.generateAccessToken).toHaveBeenCalledWith({
+      sub: 'usr-1',
+      role: 'USER',
+      email: 'sreya.rose@example.com',
+    });
+
+    expect(result.accessToken).toBe(
+      'token:usr-1:USER:sreya.rose@example.com'
+    );
+
+    expect(result.user).toEqual({
+      id: 'usr-1',
+      name: 'Sreya Rose',
+      email: 'sreya.rose@example.com',
+      role: 'USER',
+      phoneNumber: '+91-9876543210',
+      address: 'Kochi, Kerala',
+      createdAt: new Date('2026-12-10T10:00:00+05:30'),
+    });
+
+    expect('passwordHash' in result.user).toBe(false);
+  });
+
+  it('does not generate an access token when password is invalid', async () => {
+    const existingUser: UserRecord = {
+      id: 'usr-1',
+      name: 'Sreya Rose',
+      email: 'sreya.rose@example.com',
+      passwordHash: '$2b$10$hashedPassword123!',
+      role: 'USER',
+      phoneNumber: null,
+      address: null,
+      createdAt: new Date('2026-12-10T10:00:00+05:30'),
+    };
+
+    const { store } = createFakeUserStore([existingUser]);
+    const hasher = createFakeHasher();
+    const tokenGenerator = createFakeTokenGenerator();
+
+    const service = new AuthService(store, hasher, tokenGenerator);
+
+    await expect(
+      service.login({
+        email: 'sreya.rose@example.com',
+        password: 'WrongPassword123!',
+      })
+    ).rejects.toThrow(UnauthorizedError);
+
+    expect(tokenGenerator.generateAccessToken).not.toHaveBeenCalled();
+  });
 });

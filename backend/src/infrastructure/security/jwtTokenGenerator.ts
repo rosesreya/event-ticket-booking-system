@@ -1,3 +1,4 @@
+
 import jwt, { type SignOptions } from 'jsonwebtoken';
 import type { AccessTokenPayload, TokenGenerator } from '../../domain/types.js';
 
@@ -12,6 +13,7 @@ export class JwtTokenGenerator implements TokenGenerator {
 
   constructor(options: JwtTokenGeneratorOptions) {
     const trimmedSecret = options.secret.trim();
+
     if (!trimmedSecret) {
       throw new Error('JWT secret must not be empty');
     }
@@ -21,16 +23,18 @@ export class JwtTokenGenerator implements TokenGenerator {
   }
 
   generateAccessToken(payload: AccessTokenPayload): string {
+    const signOptions: SignOptions = {
+      subject: payload.sub,
+      expiresIn: this.expiresIn ?? '1h',
+    };
+
     return jwt.sign(
       {
         role: payload.role,
         email: payload.email,
       },
       this.secret,
-      {
-        subject: payload.sub,
-        expiresIn: this.expiresIn,
-      }
+      signOptions
     );
   }
 }

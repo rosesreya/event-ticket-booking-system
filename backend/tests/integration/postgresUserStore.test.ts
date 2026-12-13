@@ -1,28 +1,47 @@
-import dotenv from 'dotenv';
-dotenv.config();
-import { Pool } from 'pg';
+
 import { DuplicateEmailError } from '../../src/domain/errors.js';
 import { PostgresUserStore } from '../../src/infrastructure/persistence/postgresUserStore.js';
+import { testPool } from '../../src/db/testPool.js';
 
-const TEST_DATABASE_URL =
-  process.env.TEST_DATABASE_URL ??
-  `postgresql://${process.env.DB_USER}:${encodeURIComponent(
-    process.env.DB_PASSWORD ?? ''
-  )}@${process.env.DB_HOST}:${process.env.DB_PORT}/event_ticket_booking_test`;
+const TEST_EMAILS = [
+  'sreya.rose@example.com',
+  'sreya.create@example.com',
+  'sreya.minimal@example.com',
+  'sreya.dup@example.com',
+];
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 describe('PostgresUserStore Integration (PostgreSQL)', () => {
-  const pool = new Pool({ connectionString: TEST_DATABASE_URL });
-  const store = new PostgresUserStore(pool);
+  const store = new PostgresUserStore(testPool);
+
+  async function cleanTestUsers(): Promise<void> {
+    await testPool.query(
+      `DELETE FROM bookings
+       WHERE user_id IN (
+         SELECT id FROM users
+         WHERE LOWER(email) = ANY($1::text[])
+       )`,
+      [TEST_EMAILS],
+    );
+
+    await testPool.query(
+      'DELETE FROM users WHERE LOWER(email) = ANY($1::text[])',
+      [TEST_EMAILS],
+    );
+  }
+
+  beforeEach(async () => {
+    await cleanTestUsers();
+  });
 
   afterEach(async () => {
-    await pool.query('DELETE FROM users');
+    await cleanTestUsers();
   });
 
   afterAll(async () => {
-    await pool.end();
+    await testPool.end();
   });
 
   it('retrieves an existing user case-insensitively by email', async () => {
@@ -102,13 +121,14 @@ describe('PostgresUserStore Integration (PostgreSQL)', () => {
         role: 'USER',
         phoneNumber: null,
         address: null,
-      })
+      }),
     ).rejects.toThrow(DuplicateEmailError);
 
-    const countResult = await pool.query<{ count: string }>(
+    const countResult = await testPool.query<{ count: string }>(
       'SELECT COUNT(*)::text AS count FROM users WHERE LOWER(email) = $1',
-      ['sreya.dup@example.com']
+      ['sreya.dup@example.com'],
     );
+
     expect(countResult.rows[0]?.count).toBe('1');
   });
 });

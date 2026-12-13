@@ -1,35 +1,70 @@
 
-import express from "express";
-import { pool } from "./db/pool";
-const app = express();
+import express, { type RequestHandler } from 'express';
 
-// Middleware to parse incoming JSON request bodies
-app.use(express.json());
+import type { AuthService } from './domain/authService.js';
+import type { UserStore } from './domain/types.js';
+import type { Queryable } from './infrastructure/persistence/postgresUserStore.js';
 
-// Basic health-check endpoint
-app.get("/health", (req, res) => {
-  res.status(200).json({
-    status: "success",
-    message: "Event Ticket Booking API is running"
-  });
-});
+import { createAuthRouter } from './routes/authRoutes.js';
+import { errorHandler } from './middleware/errorHandler.js';
 
-app.get("/health/ready", async (req, res) => {
-  try {
-    await pool.query("SELECT 1");
+export interface AppDependencies {
+  authService: AuthService;
+  userStore: UserStore;
+  authenticate: RequestHandler;
+  db: Queryable;
+}
 
+export function createApp({
+  authService,
+  userStore,
+  authenticate,
+  db,
+}: AppDependencies) {
+  const app = express();
+
+  // Parse incoming JSON request bodies
+  app.use(express.json());
+
+  // Basic health check
+  app.get('/health', (_req, res) => {
     res.status(200).json({
-      status: "success",
-      message: "Application and database are ready",
+      status: 'success',
+      message: 'Event Ticket Booking API is running',
     });
-  } catch (error) {
-    console.error("Database readiness check failed:", error);
+  });
 
-    res.status(503).json({
-      status: "error",
-      message: "Database is unavailable",
-    });
-  }
-});
+  // Database readiness check
+  app.get('/health/ready', async (_req, res) => {
+    try {
+      await db.query('SELECT 1');
 
-export default app;
+      res.status(200).json({
+        status: 'success',
+        message: 'Application and database are ready',
+      });
+    } catch (error) {
+      console.error('Database readiness check failed:', error);
+
+      res.status(503).json({
+        status: 'error',
+        message: 'Database is unavailable',
+      });
+    }
+  });
+
+  // Authentication routes
+  app.use(
+    '/auth',
+    createAuthRouter({
+      authService,
+      userStore,
+      authenticate,
+    }),
+  );
+
+  // Central error handler must be registered last
+  app.use(errorHandler);
+
+  return app;
+}

@@ -1,8 +1,10 @@
 import { DuplicateEmailError, UnauthorizedError, ValidationError } from './errors.js';
 import type {
   LoginInput,
+  LoginResult,
   PasswordHasher,
   RegisterInput,
+  TokenGenerator,
   UserProfile,
   UserRecord,
   UserStore,
@@ -53,7 +55,8 @@ function toUserProfile(user: UserRecord): UserProfile {
 export class AuthService {
   constructor(
     private readonly userStore: UserStore,
-    private readonly passwordHasher: PasswordHasher
+    private readonly passwordHasher: PasswordHasher,
+    private readonly tokenGenerator: TokenGenerator
   ) {}
 
   async register(input: RegisterInput): Promise<UserProfile> {
@@ -90,7 +93,7 @@ export class AuthService {
     return toUserProfile(created);
   }
 
-  async login(input: LoginInput): Promise<UserProfile> {
+  async login(input: LoginInput): Promise<LoginResult> {
     const normalizedEmail = input.email.trim().toLowerCase();
     const user = await this.userStore.findByEmail(normalizedEmail);
 
@@ -103,6 +106,16 @@ export class AuthService {
       throw new UnauthorizedError();
     }
 
-    return toUserProfile(user);
+    const profile = toUserProfile(user);
+    const accessToken = await this.tokenGenerator.generateAccessToken({
+      sub: profile.id,
+      role: profile.role,
+      email: profile.email,
+    });
+
+    return {
+      user: profile,
+      accessToken,
+    };
   }
 }
