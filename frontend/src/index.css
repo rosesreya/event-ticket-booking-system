@@ -1,0 +1,61 @@
+
+@import "tailwindcss";
+
+@theme {
+  --color-brand: #b83232;
+  --color-brand-dark: #982828;
+  --color-page: #f7f7f7;
+  --color-surface: #ffffff;
+  --color-text-primary: #242424;
+  --color-text-secondary: #777777;
+  --font-sans: "Inter", "Segoe UI", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  background: var(--color-page);
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  outline: none;
+}
+
+::selection {
+  background: #f5dada;
+  color: #982828;
+}
