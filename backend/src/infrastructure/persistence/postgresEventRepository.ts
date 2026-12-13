@@ -1,6 +1,17 @@
-import { DuplicateEventCodeError } from '../../domain/errors.js';
-import type { Event, EventRepository } from '../../domain/events/event.js';
-import type { Queryable } from './postgresUserStore.js';
+import { Pool, type PoolClient } from 'pg';
+
+import {
+  ConflictError,
+  DuplicateEventCodeError,
+  NotFoundError,
+} from '../../domain/errors.js';
+
+import type {
+  Event,
+  EventRepository,
+  NewEvent,
+  UpdateEventInput,
+} from '../../domain/events/event.js';
 
 interface PgEventRow {
   id: string;
@@ -49,7 +60,10 @@ function mapRowToEvent(row: PgEventRow): Event {
     category: row.category,
     venue: row.venue,
     eventDate: toDate(row.event_date),
-    ticketPrice: typeof row.ticket_price === 'number' ? row.ticket_price : Number(row.ticket_price),
+    ticketPrice:
+      typeof row.ticket_price === 'number'
+        ? row.ticket_price
+        : Number(row.ticket_price),
     posterUrl: row.poster_url ?? null,
     totalSeats: row.total_seats,
     availableSeats: row.available_seats,
@@ -60,11 +74,15 @@ function mapRowToEvent(row: PgEventRow): Event {
 }
 
 function isPgUniqueViolation(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === '23505';
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { code?: unknown }).code === '23505'
+  );
 }
 
 export class PostgresEventRepository implements EventRepository {
-  constructor(private readonly db: Queryable) {}
+  constructor(private readonly db: Pool) {}
 
   async findById(id: string): Promise<Event | null> {
     const result = await this.db.query(
@@ -84,10 +102,12 @@ export class PostgresEventRepository implements EventRepository {
 
   async findByCode(eventCode: string): Promise<Event | null> {
     const normalizedCode = eventCode.trim().toUpperCase();
+
     const result = await this.db.query(
       `SELECT ${EVENT_COLUMNS}
        FROM events
-       WHERE UPPER(TRIM(event_code)) = $1 AND deleted_at IS NULL
+       WHERE UPPER(TRIM(event_code)) = $1
+         AND deleted_at IS NULL
        LIMIT 1`,
       [normalizedCode]
     );
@@ -107,10 +127,12 @@ export class PostgresEventRepository implements EventRepository {
        ORDER BY event_date ASC, created_at ASC`
     );
 
-    return result.rows.map((row) => mapRowToEvent(row as unknown as PgEventRow));
+    return result.rows.map((row) =>
+      mapRowToEvent(row as unknown as PgEventRow)
+    );
   }
 
-  async create(event: Omit<Event, 'id' | 'createdAt' | 'updatedAt'>): Promise<Event> {
+  async create(event: NewEvent): Promise<Event> {
     try {
       const result = await this.db.query(
         `INSERT INTO events (
@@ -148,7 +170,171 @@ export class PostgresEventRepository implements EventRepository {
       if (isPgUniqueViolation(error)) {
         throw new DuplicateEventCodeError();
       }
+
       throw error;
+    }
+  }
+
+  async update(
+    id: string,
+    input: UpdateEventInput
+  ): Promise<Event> {
+    const client = await this.db.connect();
+
+    try {
+      await client.query('BEGIN');
+
+      const eventResult = await client.query(
+        `SELECT ${EVENT_COLUMNS}
+         FROM events
+         WHERE id = $1 AND deleted_at IS NULL
+         FOR UPDATE`,
+        [id]
+      );
+
+      if (eventResult.rows.length === 0) {
+        throw new NotFoundError('Event not found');
+      }
+
+      const currentEvent = mapRowToEvent(
+        eventResult.rows[0] as unknown as PgEventRow
+      );
+
+      const bookingsResult = await client.query(
+        `SELECT COALESCE(SUM(tickets_count), 0)::INTEGER AS confirmed_tickets
+         FROM bookings
+         WHERE event_id = $1 AND status = 'confirmed'`,
+        [id]
+      );
+
+      const confirmedTickets = Number(
+        bookingsResult.rows[0]?.confirmed_tickets ?? 0
+      );
+
+      const changesBookingIdentity =
+        (input.eventCode !== undefined &&
+          input.eventCode !== currentEvent.eventCode) ||
+        (input.venue !== undefined && input.venue !== currentEvent.venue) ||
+        (input.eventDate !== undefined &&
+          new Date(input.eventDate).getTime() !==
+            currentEvent.eventDate.getTime());
+
+      if (changesBookingIdentity && confirmedTickets > 0) {
+        throw new ConflictError(
+          'Event code, venue and date cannot be changed while confirmed bookings exist'
+        );
+      }
+
+      const newTotalSeats = input.totalSeats ?? currentEvent.totalSeats;
+
+      if (newTotalSeats < confirmedTickets) {
+        throw new ConflictError(
+          'Total seats cannot be lower than the number of confirmed tickets'
+        );
+      }
+
+      const newAvailableSeats = newTotalSeats - confirmedTickets;
+
+      const result = await client.query(
+        `UPDATE events
+         SET
+           event_code = $2,
+           name = $3,
+           description = $4,
+           category = $5,
+           venue = $6,
+           event_date = $7,
+           ticket_price = $8,
+           poster_url = $9,
+           total_seats = $10,
+           available_seats = $11
+         WHERE id = $1 AND deleted_at IS NULL
+         RETURNING ${EVENT_COLUMNS}`,
+        [
+          id,
+          input.eventCode ?? currentEvent.eventCode,
+          input.name ?? currentEvent.name,
+          input.description !== undefined
+            ? input.description
+            : currentEvent.description,
+          input.category ?? currentEvent.category,
+          input.venue ?? currentEvent.venue,
+          input.eventDate !== undefined
+            ? new Date(input.eventDate)
+            : currentEvent.eventDate,
+          input.ticketPrice ?? currentEvent.ticketPrice,
+          input.posterUrl !== undefined
+            ? input.posterUrl
+            : currentEvent.posterUrl,
+          newTotalSeats,
+          newAvailableSeats,
+        ]
+      );
+
+      await client.query('COMMIT');
+
+      return mapRowToEvent(result.rows[0] as unknown as PgEventRow);
+    } catch (error) {
+      await client.query('ROLLBACK');
+
+      if (isPgUniqueViolation(error)) {
+        throw new DuplicateEventCodeError();
+      }
+
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async softDelete(id: string): Promise<void> {
+    const client: PoolClient = await this.db.connect();
+
+    try {
+      await client.query('BEGIN');
+
+      const eventResult = await client.query(
+        `SELECT id
+         FROM events
+         WHERE id = $1 AND deleted_at IS NULL
+         FOR UPDATE`,
+        [id]
+      );
+
+      if (eventResult.rows.length === 0) {
+        throw new NotFoundError('Event not found');
+      }
+
+      const bookingsResult = await client.query(
+        `SELECT COUNT(*)::INTEGER AS confirmed_count
+         FROM bookings
+         WHERE event_id = $1 AND status = 'confirmed'`,
+        [id]
+      );
+
+      const confirmedCount = Number(
+        bookingsResult.rows[0]?.confirmed_count ?? 0
+      );
+
+      if (confirmedCount > 0) {
+        throw new ConflictError(
+          'An event with confirmed bookings cannot be deleted'
+        );
+      }
+
+      await client.query(
+        `UPDATE events
+         SET deleted_at = NOW()
+         WHERE id = $1 AND deleted_at IS NULL`,
+        [id]
+      );
+
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
     }
   }
 }
