@@ -3,16 +3,19 @@ import express, { type RequestHandler } from 'express';
 
 import type { AuthService } from './domain/authService.js';
 import type { EventService } from './domain/events/eventService.js';
+import type { BookingService } from './domain/bookings/bookingService.js';
 import type { UserStore } from './domain/types.js';
 import type { Queryable } from './infrastructure/persistence/postgresUserStore.js';
 
 import { createAuthRouter } from './routes/authRoutes.js';
 import { createEventRouter } from './routes/eventRoutes.js';
+import { createBookingRouter } from './routes/bookingRoutes.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
 export interface AppDependencies {
   authService: AuthService;
   eventService: EventService;
+  bookingService: BookingService;
   userStore: UserStore;
   authenticate: RequestHandler;
   requireAdmin: RequestHandler;
@@ -22,6 +25,7 @@ export interface AppDependencies {
 export function createApp({
   authService,
   eventService,
+  bookingService,
   userStore,
   authenticate,
   requireAdmin,
@@ -29,7 +33,6 @@ export function createApp({
 }: AppDependencies) {
   const app = express();
 
-  // Parse incoming JSON request bodies
   app.use(express.json());
 
   // Basic health check
@@ -76,6 +79,15 @@ export function createApp({
       eventService,
       authenticate,
       requireAdmin,
+    }),
+  );
+
+  // Booking routes
+  app.use(
+    '/api/bookings',
+    createBookingRouter({
+      bookingService,
+      authenticate,
     }),
   );
 

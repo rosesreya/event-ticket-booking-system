@@ -4,9 +4,11 @@ import { pool } from './db/pool.js';
 
 import { AuthService } from './domain/authService.js';
 import { EventService } from './domain/events/eventService.js';
+import { BookingService } from './domain/bookings/bookingService.js';
 
 import { PostgresUserStore } from './infrastructure/persistence/postgresUserStore.js';
 import { PostgresEventRepository } from './infrastructure/persistence/postgresEventRepository.js';
+import { PostgresBookingRepository } from './infrastructure/persistence/postgresBookingRepository.js';
 
 import { BcryptPasswordHasher } from './infrastructure/security/bcryptPasswordHasher.js';
 import { JwtTokenGenerator } from './infrastructure/security/jwtTokenGenerator.js';
@@ -20,6 +22,7 @@ import { createApp } from './app.js';
 // Persistence layer
 const userStore = new PostgresUserStore(pool);
 const eventRepository = new PostgresEventRepository(pool);
+const bookingRepository = new PostgresBookingRepository(pool);
 
 // Security dependencies
 const passwordHasher = new BcryptPasswordHasher();
@@ -41,6 +44,8 @@ const authService = new AuthService(
 
 const eventService = new EventService(eventRepository);
 
+const bookingService = new BookingService(bookingRepository);
+
 // Authentication and authorization middleware
 const authenticate = createAuthenticateMiddleware(tokenVerifier);
 
@@ -50,6 +55,7 @@ const requireAdmin = createAuthorizeMiddleware(['ADMIN']);
 const app = createApp({
   authService,
   eventService,
+  bookingService,
   userStore,
   authenticate,
   requireAdmin,
