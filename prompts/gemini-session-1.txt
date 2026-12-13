@@ -1,0 +1,3 @@
+Tool: Google Gemini
+Conversation: Event Ticket Booking
+Public share link: https://share.gemini.google/yGjhUoybw0Qt
