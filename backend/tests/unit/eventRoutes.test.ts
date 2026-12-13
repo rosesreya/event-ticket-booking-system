@@ -53,8 +53,77 @@ function createEventTestApp(initialEvents: Event[] = []) {
       return found ? { ...found } : null;
     },
 
-    async findAll() {
-      return events.map((event) => ({ ...event }));
+    async findAll(filter, referenceTime = new Date()) {
+      // Always exclude soft-deleted events.
+      let filteredEvents = events.filter(
+        (event) => event.deletedAt === null
+      );
+
+      // Return upcoming events by default.
+      if (!filter?.includePast) {
+        filteredEvents = filteredEvents.filter(
+          (event) => event.eventDate > referenceTime
+        );
+      }
+
+      // Category: exact, case-insensitive match.
+      if (filter?.category) {
+        const category = filter.category.trim().toLowerCase();
+
+        filteredEvents = filteredEvents.filter(
+          (event) =>
+            event.category.trim().toLowerCase() === category
+        );
+      }
+
+      // Search across name, event code, venue and description.
+      if (filter?.search) {
+        const search = filter.search.trim().toLowerCase();
+
+        filteredEvents = filteredEvents.filter((event) => {
+          return (
+            event.name.toLowerCase().includes(search) ||
+            event.eventCode.toLowerCase().includes(search) ||
+            event.venue.toLowerCase().includes(search) ||
+            (event.description ?? '').toLowerCase().includes(search)
+          );
+        });
+      }
+
+      // Date range.
+      if (filter?.fromDate) {
+        filteredEvents = filteredEvents.filter(
+          (event) => event.eventDate >= filter.fromDate!
+        );
+      }
+
+      if (filter?.toDate) {
+        filteredEvents = filteredEvents.filter(
+          (event) => event.eventDate <= filter.toDate!
+        );
+      }
+
+      // Price range.
+      if (filter?.minPrice !== undefined) {
+        filteredEvents = filteredEvents.filter(
+          (event) => event.ticketPrice >= filter.minPrice!
+        );
+      }
+
+      if (filter?.maxPrice !== undefined) {
+        filteredEvents = filteredEvents.filter(
+          (event) => event.ticketPrice <= filter.maxPrice!
+        );
+      }
+
+      // Availability.
+      if (filter?.onlyAvailable) {
+        filteredEvents = filteredEvents.filter(
+          (event) => event.availableSeats > 0
+        );
+      }
+
+      return filteredEvents.map((event) => ({ ...event }));
     },
 
     async create(data) {

@@ -1,3 +1,4 @@
+
 export interface Event {
   id: string;
   eventCode: string;
@@ -32,11 +33,6 @@ export interface CreateEventInput {
   totalSeats: number;
 }
 
-/**
- * Partial update input.
- * System-managed fields such as id, availableSeats and deletedAt
- * cannot be supplied by the caller.
- */
 export interface UpdateEventInput {
   eventCode?: string;
   name?: string;
@@ -49,11 +45,33 @@ export interface UpdateEventInput {
   totalSeats?: number;
 }
 
+/**
+ * Optional criteria used to search and filter events.
+ */
+export interface EventSearchFilter {
+  category?: string;
+  search?: string;
+  fromDate?: Date;
+  toDate?: Date;
+  minPrice?: number;
+  maxPrice?: number;
+  onlyAvailable?: boolean;
+  includePast?: boolean;
+}
+
 export interface EventRepository {
   findById(id: string): Promise<Event | null>;
+
   findByCode(eventCode: string): Promise<Event | null>;
-  findAll(): Promise<Event[]>;
+
+  findAll(
+    filter?: EventSearchFilter,
+    referenceTime?: Date
+  ): Promise<Event[]>;
+
   create(event: NewEvent): Promise<Event>;
+
   update(id: string, input: UpdateEventInput): Promise<Event>;
+
   softDelete(id: string): Promise<void>;
 }

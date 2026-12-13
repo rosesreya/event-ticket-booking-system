@@ -128,16 +128,206 @@ describe('PostgresEventRepository', () => {
   });
 
   describe('findAll', () => {
-    it('lists all non-deleted events via findAll', async () => {
-      const { db } = createFakeDb(async () => ({
-        rows: [sampleRow],
-      }));
+    const referenceTime = new Date('2026-12-13T14:30:00.000Z');
+
+    it('lists non-deleted upcoming events by default', async () => {
+      let capturedSql = '';
+      let capturedParams: unknown[] = [];
+
+      const { db } = createFakeDb(async (sql, params) => {
+        capturedSql = sql;
+        capturedParams = params ?? [];
+        return { rows: [sampleRow] };
+      });
 
       const repo = new PostgresEventRepository(db);
 
       await expect(
-        repo.findAll()
+        repo.findAll(undefined, referenceTime)
       ).resolves.toEqual([expectedEvent]);
+
+      expect(capturedSql).toContain('deleted_at IS NULL');
+      expect(capturedSql).toContain('event_date > $1');
+      expect(capturedSql).toContain('ORDER BY event_date ASC');
+      expect(capturedParams).toEqual([referenceTime]);
+    });
+
+    it('includes past events when includePast is true', async () => {
+      let capturedSql = '';
+      let capturedParams: unknown[] = [];
+
+      const { db } = createFakeDb(async (sql, params) => {
+        capturedSql = sql;
+        capturedParams = params ?? [];
+        return { rows: [sampleRow] };
+      });
+
+      const repo = new PostgresEventRepository(db);
+
+      await repo.findAll({ includePast: true }, referenceTime);
+
+      expect(capturedSql).toContain('deleted_at IS NULL');
+      expect(capturedSql).not.toContain('event_date >');
+      expect(capturedParams).toEqual([]);
+    });
+
+    it('filters by category using a case-insensitive exact match', async () => {
+      let capturedSql = '';
+      let capturedParams: unknown[] = [];
+
+      const { db } = createFakeDb(async (sql, params) => {
+        capturedSql = sql;
+        capturedParams = params ?? [];
+        return { rows: [sampleRow] };
+      });
+
+      const repo = new PostgresEventRepository(db);
+
+      await repo.findAll(
+        { category: 'Music' },
+        referenceTime
+      );
+
+      expect(capturedSql).toContain(
+        'LOWER(TRIM(category)) = LOWER($2)'
+      );
+      expect(capturedParams).toEqual([
+        referenceTime,
+        'Music',
+      ]);
+    });
+
+    it('searches event name, event code, venue and description', async () => {
+      let capturedSql = '';
+      let capturedParams: unknown[] = [];
+
+      const { db } = createFakeDb(async (sql, params) => {
+        capturedSql = sql;
+        capturedParams = params ?? [];
+        return { rows: [sampleRow] };
+      });
+
+      const repo = new PostgresEventRepository(db);
+
+      await repo.findAll(
+        { search: 'Riviera' },
+        referenceTime
+      );
+
+      expect(capturedSql).toContain('name ILIKE $2');
+      expect(capturedSql).toContain('event_code ILIKE $2');
+      expect(capturedSql).toContain('venue ILIKE $2');
+      expect(capturedSql).toContain(
+        "COALESCE(description, '') ILIKE $2"
+      );
+      expect(capturedParams).toEqual([
+        referenceTime,
+        '%Riviera%',
+      ]);
+    });
+
+    it('applies date, price and availability filters together', async () => {
+      let capturedSql = '';
+      let capturedParams: unknown[] = [];
+
+      const fromDate = new Date('2027-02-01T00:00:00.000Z');
+      const toDate = new Date('2027-02-28T23:59:59.999Z');
+
+      const { db } = createFakeDb(async (sql, params) => {
+        capturedSql = sql;
+        capturedParams = params ?? [];
+        return { rows: [sampleRow] };
+      });
+
+      const repo = new PostgresEventRepository(db);
+
+      await repo.findAll(
+        {
+          fromDate,
+          toDate,
+          minPrice: 200,
+          maxPrice: 700,
+          onlyAvailable: true,
+        },
+        referenceTime
+      );
+
+      expect(capturedSql).toContain('event_date >= $2');
+      expect(capturedSql).toContain('event_date <= $3');
+      expect(capturedSql).toContain('ticket_price >= $4');
+      expect(capturedSql).toContain('ticket_price <= $5');
+      expect(capturedSql).toContain('available_seats > 0');
+
+      expect(capturedParams).toEqual([
+        referenceTime,
+        fromDate,
+        toDate,
+        200,
+        700,
+      ]);
+    });
+
+    it('combines category, search, date, price and availability filters with AND', async () => {
+      let capturedSql = '';
+      let capturedParams: unknown[] = [];
+
+      const fromDate = new Date('2027-02-01T00:00:00.000Z');
+      const toDate = new Date('2027-02-28T23:59:59.999Z');
+
+      const { db } = createFakeDb(async (sql, params) => {
+        capturedSql = sql;
+        capturedParams = params ?? [];
+        return { rows: [sampleRow] };
+      });
+
+      const repo = new PostgresEventRepository(db);
+
+      await repo.findAll(
+        {
+          category: 'Music',
+          search: 'Riviera',
+          fromDate,
+          toDate,
+          minPrice: 200,
+          maxPrice: 700,
+          onlyAvailable: true,
+        },
+        referenceTime
+      );
+
+      expect(capturedSql).toContain('LOWER(TRIM(category))');
+      expect(capturedSql).toContain('name ILIKE $3');
+      expect(capturedSql).toContain('event_date >= $4');
+      expect(capturedSql).toContain('event_date <= $5');
+      expect(capturedSql).toContain('ticket_price >= $6');
+      expect(capturedSql).toContain('ticket_price <= $7');
+      expect(capturedSql).toContain('available_seats > 0');
+      expect(capturedSql).toContain(' AND ');
+
+      expect(capturedParams).toEqual([
+        referenceTime,
+        'Music',
+        '%Riviera%',
+        fromDate,
+        toDate,
+        200,
+        700,
+      ]);
+    });
+
+    it('always excludes soft-deleted events, including when includePast is true', async () => {
+      let capturedSql = '';
+
+      const { db } = createFakeDb(async (sql) => {
+        capturedSql = sql;
+        return { rows: [] };
+      });
+
+      const repo = new PostgresEventRepository(db);
+
+      await repo.findAll({ includePast: true }, referenceTime);
+
+      expect(capturedSql).toContain('deleted_at IS NULL');
     });
   });
 

@@ -1,4 +1,3 @@
-
 import {
   ConflictError,
   DuplicateEventCodeError,
@@ -9,6 +8,7 @@ import {
 import type {
   Event,
   EventRepository,
+  EventSearchFilter,
   UpdateEventInput,
 } from '../../src/domain/events/event.js';
 
@@ -51,8 +51,60 @@ function createFakeEventRepository(initialEvents: Event[] = []) {
       return found ? { ...found } : null;
     },
 
-    async findAll() {
-      return events.map((event) => ({ ...event }));
+    async findAll(
+      filter?: EventSearchFilter,
+      referenceTime: Date = new Date()
+    ) {
+      return events
+        .filter((event) => event.deletedAt === null)
+        .filter((event) =>
+          filter?.includePast ? true : event.eventDate > referenceTime
+        )
+        .filter((event) =>
+          filter?.category
+            ? event.category.trim().toLowerCase() ===
+              filter.category.trim().toLowerCase()
+            : true
+        )
+        .filter((event) => {
+          if (!filter?.search) return true;
+
+          const search = filter.search.toLowerCase();
+          const searchableFields = [
+            event.name,
+            event.eventCode,
+            event.venue,
+            event.description ?? '',
+          ];
+
+          return searchableFields.some((value) =>
+            value.toLowerCase().includes(search)
+          );
+        })
+        .filter((event) =>
+          filter?.fromDate
+            ? event.eventDate >= filter.fromDate
+            : true
+        )
+        .filter((event) =>
+          filter?.toDate
+            ? event.eventDate <= filter.toDate
+            : true
+        )
+        .filter((event) =>
+          filter?.minPrice !== undefined
+            ? event.ticketPrice >= filter.minPrice
+            : true
+        )
+        .filter((event) =>
+          filter?.maxPrice !== undefined
+        ? event.ticketPrice <= filter.maxPrice
+            : true
+        )
+        .filter((event) =>
+          filter?.onlyAvailable ? event.availableSeats > 0 : true
+        )
+        .map((event) => ({ ...event }));
     },
 
     async create(data) {
@@ -198,7 +250,7 @@ describe('EventService', () => {
 
       const { repository, createdRecords } =
         createFakeEventRepository([existing]);
-
+        
       const service = new EventService(
         repository,
         () => referenceNow
@@ -282,6 +334,359 @@ describe('EventService', () => {
       ).rejects.toThrow(NotFoundError);
     });
   });
+    describe('event search and filtering', () => {
+    const pastEvent = createSampleEvent({
+      id: 'evt-past',
+      eventCode: 'EVT-PAST',
+      name: 'Past Music Concert',
+      category: 'Music',
+      eventDate: new Date('2026-11-15T10:00:00.000Z'),
+    });
+    
+    const futureMusicEvent = createSampleEvent({
+      id: 'evt-future-music',
+      eventCode: 'EVT-MUSIC',
+      name: 'Acoustic Night',
+      description: 'Live unplugged session',
+      category: 'Music',
+      venue: 'Open Amphitheatre',
+      eventDate: new Date('2027-02-10T18:00:00.000Z'),
+      ticketPrice: 300,
+      availableSeats: 25,
+    });
+
+    const soldOutEvent = createSampleEvent({
+      id: 'evt-sold-out',
+      eventCode: 'EVT-SOLD',
+      name: 'Indie Jam',
+      category: 'Music',
+      eventDate: new Date('2027-02-15T18:00:00.000Z'),
+      availableSeats: 0,
+    });
+
+    const futureTechEvent = createSampleEvent({
+      id: 'evt-future-tech',
+      eventCode: 'EVT-TECH',
+      name: 'Cloud Workshop',
+      category: 'Technology',
+      venue: 'Seminar Hall B',
+      eventDate: new Date('2027-03-15T10:00:00.000Z'),
+      ticketPrice: 800,
+      availableSeats: 40,
+    });
+    
+    it('returns upcoming non-deleted events by default', async () => {
+      const deletedFutureEvent = createSampleEvent({
+        id: 'evt-deleted-future',
+        deletedAt: new Date('2026-12-12T10:00:00.000Z'),
+      });
+
+      const { repository } = createFakeEventRepository([
+        pastEvent,
+        futureMusicEvent,
+        deletedFutureEvent,
+      ]);
+
+      const service = new EventService(repository, () => referenceNow);
+      const result = await service.listEvents();
+
+      expect(result.map((event) => event.id)).toEqual([
+        'evt-future-music',
+      ]);
+    });
+
+    it('includes past events when includePast is true', async () => {
+      const { repository } = createFakeEventRepository([
+        pastEvent,
+        futureMusicEvent,
+      ]);
+      
+      const service = new EventService(repository, () => referenceNow);
+      const result = await service.listEvents({ includePast: true });
+
+      expect(result.map((event) => event.id)).toEqual([
+        'evt-past',
+        'evt-future-music',
+      ]);
+    });
+
+    it('normalizes category and search text and applies all supplied filters', async () => {
+      const { repository } = createFakeEventRepository([
+        futureMusicEvent,
+        soldOutEvent,
+        futureTechEvent,
+      ]);
+
+      const service = new EventService(repository, () => referenceNow);
+      const result = await service.listEvents({
+        category: '  music ',
+        search: ' acoustic ',
+        fromDate: new Date('2027-02-01T00:00:00.000Z'),
+        toDate: new Date('2027-02-28T23:59:59.999Z'),
+        minPrice: 200,
+        maxPrice: 500,
+        onlyAvailable: true,
+      });
+
+      expect(result.map((event) => event.id)).toEqual([
+        'evt-future-music',
+      ]);
+    });
+
+    it('filters events by venue through the search field', async () => {
+      const { repository } = createFakeEventRepository([
+        futureMusicEvent,
+        futureTechEvent,
+      ]);
+
+      const service = new EventService(repository, () => referenceNow);
+      const result = await service.listEvents({ search: 'seminar hall' });
+
+      expect(result.map((event) => event.id)).toEqual([
+        'evt-future-tech',
+      ]);
+    });
+
+    it('rejects an invalid fromDate', async () => {
+      const { repository } = createFakeEventRepository();
+      const service = new EventService(repository, () => referenceNow);
+
+      await expect(
+        service.listEvents({ fromDate: new Date('invalid') })
+      ).rejects.toThrow(ValidationError);
+    });
+
+    it('rejects an invalid toDate', async () => {
+      const { repository } = createFakeEventRepository();
+      const service = new EventService(repository, () => referenceNow);
+
+      await expect(
+        service.listEvents({ toDate: new Date('invalid') })
+      ).rejects.toThrow(ValidationError);
+    });
+
+    it('rejects an inverted date range', async () => {
+      const { repository } = createFakeEventRepository();
+      const service = new EventService(repository, () => referenceNow);
+
+      await expect(
+        service.listEvents({
+          fromDate: new Date('2027-05-01T00:00:00.000Z'),
+          toDate: new Date('2027-04-01T00:00:00.000Z'),
+        })
+      ).rejects.toThrow(ValidationError);
+    });
+
+    it('rejects a negative minimum price', async () => {
+      const { repository } = createFakeEventRepository();
+      const service = new EventService(repository, () => referenceNow);
+
+      await expect(
+        service.listEvents({ minPrice: -1 })
+      ).rejects.toThrow(ValidationError);
+    });
+ 
+    it('rejects a maximum price lower than the minimum price', async () => {
+      const { repository } = createFakeEventRepository();
+      const service = new EventService(repository, () => referenceNow);
+
+      await expect(
+        service.listEvents({ minPrice: 500, maxPrice: 100 })
+      ).rejects.toThrow(ValidationError);
+    });
+
+    it('rejects non-boolean includePast values', async () => {
+      const { repository } = createFakeEventRepository();
+      const service = new EventService(repository, () => referenceNow);
+
+      await expect(
+        service.listEvents({ includePast: 'true' as unknown as boolean })
+      ).rejects.toThrow(ValidationError);
+    });
+  });
+  
+  describe('updateEvent', () => {
+    it('updates editable event fields', async () => {
+      const existing = createSampleEvent();
+
+      const {
+        repository,
+        updatedRecords,
+      } = createFakeEventRepository([existing]);
+
+      const service = new EventService(
+        repository,
+        () => referenceNow
+      );
+
+      const updated = await service.updateEvent('evt-active', {
+        name: 'Updated Event Name',
+        description: 'Updated description',
+        category: 'Technology',
+        posterUrl: 'https://cdn.example.com/updated.jpg',
+      });
+
+      expect(updated.name).toBe('Updated Event Name');
+      expect(updated.description).toBe('Updated description');
+      expect(updated.category).toBe('Technology');
+      expect(updated.posterUrl).toBe(
+        'https://cdn.example.com/updated.jpg'
+      );
+   
+      expect(updatedRecords).toHaveLength(1);
+      expect(updatedRecords[0]).toEqual({
+        id: 'evt-active',
+        input: {
+          name: 'Updated Event Name',
+          description: 'Updated description',
+          category: 'Technology',
+          posterUrl: 'https://cdn.example.com/updated.jpg',
+        },
+      });
+    });
+
+    it('throws NotFoundError when updating a missing event', async () => {
+      const { repository, updatedRecords } =
+        createFakeEventRepository();
+
+      const service = new EventService(
+        repository,
+        () => referenceNow
+      );
+
+      await expect(
+        service.updateEvent('evt-missing', {
+          name: 'Updated Name',
+        })
+      ).rejects.toThrow(NotFoundError);
+
+      expect(updatedRecords).toHaveLength(0);
+    });
+
+    it('throws ValidationError when updating with an invalid name', async () => {
+      const existing = createSampleEvent();
+
+      const { repository, updatedRecords } =
+        createFakeEventRepository([existing]);
+
+      const service = new EventService(
+        repository,
+        () => referenceNow
+      );
+
+      await expect(
+        service.updateEvent('evt-active', {
+          name: '   ',
+        })
+      ).rejects.toThrow(ValidationError);
+
+      expect(updatedRecords).toHaveLength(0);
+    });
+
+    it('throws ValidationError when updating with a past event date', async () => {
+      const existing = createSampleEvent();
+
+      const { repository, updatedRecords } =
+        createFakeEventRepository([existing]);
+
+      const service = new EventService(
+        repository,
+        () => referenceNow
+      );
+
+      await expect(
+        service.updateEvent('evt-active', {
+          eventDate: new Date('2026-12-01T10:00:00.000Z'),
+        })
+      ).rejects.toThrow(ValidationError);
+
+      expect(updatedRecords).toHaveLength(0);
+    });
+    
+    it('throws ValidationError when updating with a negative ticket price', async () => {
+      const existing = createSampleEvent();
+
+      const { repository, updatedRecords } =
+        createFakeEventRepository([existing]);
+
+      const service = new EventService(
+        repository,
+        () => referenceNow
+      );
+
+      await expect(
+        service.updateEvent('evt-active', {
+          ticketPrice: -100,
+        })
+      ).rejects.toThrow(ValidationError);
+
+      expect(updatedRecords).toHaveLength(0);
+    });
+
+    it('throws ValidationError when updating with an invalid total seat count', async () => {
+      const existing = createSampleEvent();
+
+      const { repository, updatedRecords } =
+        createFakeEventRepository([existing]);
+
+      const service = new EventService(
+        repository,
+        () => referenceNow
+      );
+
+      await expect(
+        service.updateEvent('evt-active', {
+          totalSeats: -10,
+        })
+      ).rejects.toThrow(ValidationError);
+
+      expect(updatedRecords).toHaveLength(0);
+    });
+    
+    it('throws DuplicateEventCodeError when changing to an existing event code', async () => {
+      const existing = createSampleEvent();
+
+      const anotherEvent = createSampleEvent({
+        id: 'evt-another',
+        eventCode: 'EVT-ANOTHER',
+      });
+
+      const { repository, updatedRecords } =
+        createFakeEventRepository([existing, anotherEvent]);
+
+      const service = new EventService(
+        repository,
+        () => referenceNow
+      );
+
+      await expect(
+        service.updateEvent('evt-active', {
+          eventCode: 'EVT-ANOTHER',
+        })
+      ).rejects.toThrow(DuplicateEventCodeError);
+
+      expect(updatedRecords).toHaveLength(0);
+    });
+
+    it('allows changing the ticket price without changing existing event details', async () => {
+      const existing = createSampleEvent();
+
+      const { repository } = createFakeEventRepository([existing]);
+
+      const service = new EventService(
+        repository,
+        () => referenceNow
+      );
+
+      const updated = await service.updateEvent('evt-active', {
+        ticketPrice: 750,
+      });
+
+      expect(updated.ticketPrice).toBe(750);
+      expect(updated.name).toBe(existing.name);
+      expect(updated.eventCode).toBe(existing.eventCode);
+    });
+  });
 
   describe('updateEvent', () => {
     it('updates editable event fields', async () => {
@@ -318,7 +723,7 @@ describe('EventService', () => {
         },
       });
     });
-
+    
     it('trims text fields and normalizes eventCode', async () => {
       const existing = createSampleEvent();
 
@@ -401,7 +806,7 @@ describe('EventService', () => {
       const { repository } = createFakeEventRepository([
         createSampleEvent(),
       ]);
-
+      
       const service = new EventService(
         repository,
         () => referenceNow
@@ -427,7 +832,7 @@ describe('EventService', () => {
 
       expect(updatedRecords).toHaveLength(0);
     });
-
+    
     it('rejects a blank event code', async () => {
       const { repository } = createFakeEventRepository([
         createSampleEvent(),
@@ -507,7 +912,7 @@ describe('EventService', () => {
         })
       ).rejects.toThrow(ValidationError);
     });
-
+    
     it('rejects a negative ticket price', async () => {
       const { repository } = createFakeEventRepository([
         createSampleEvent(),
@@ -551,7 +956,7 @@ describe('EventService', () => {
         repository,
         () => referenceNow
       );
-
+      
       await expect(
         service.updateEvent('evt-active', {
           totalSeats: -1,
@@ -593,7 +998,7 @@ describe('EventService', () => {
 
       expect(updatedRecords).toHaveLength(0);
     });
-
+    
     it('rejects an update when the event does not exist', async () => {
       const { repository } = createFakeEventRepository();
 

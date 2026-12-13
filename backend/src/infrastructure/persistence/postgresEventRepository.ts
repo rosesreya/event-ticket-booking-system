@@ -9,6 +9,7 @@ import {
 import type {
   Event,
   EventRepository,
+  EventSearchFilter,
   NewEvent,
   UpdateEventInput,
 } from '../../domain/events/event.js';
@@ -119,18 +120,102 @@ export class PostgresEventRepository implements EventRepository {
     return mapRowToEvent(result.rows[0] as unknown as PgEventRow);
   }
 
-  async findAll(): Promise<Event[]> {
-    const result = await this.db.query(
-      `SELECT ${EVENT_COLUMNS}
-       FROM events
-       WHERE deleted_at IS NULL
-       ORDER BY event_date ASC, created_at ASC`
-    );
+  
+async findAll(
+  filter?: EventSearchFilter,
+  referenceTime: Date = new Date()
+): Promise<Event[]> {
+  const conditions: string[] = [
+    'deleted_at IS NULL',
+  ];
 
-    return result.rows.map((row) =>
-      mapRowToEvent(row as unknown as PgEventRow)
+  const params: unknown[] = [];
+
+  // Exclude past events unless includePast is true.
+  if (!filter?.includePast) {
+    params.push(referenceTime);
+    conditions.push(`event_date > $${params.length}`);
+  }
+
+  // Exact, case-insensitive category matching.
+  if (filter?.category) {
+    params.push(filter.category.trim());
+
+    conditions.push(
+      `LOWER(TRIM(category)) = LOWER($${params.length})`
     );
   }
+
+  // Partial search across event name, code, venue and description.
+  if (filter?.search) {
+    params.push(`%${filter.search.trim()}%`);
+
+    const index = params.length;
+
+    conditions.push(`
+      (
+        name ILIKE $${index}
+        OR event_code ILIKE $${index}
+        OR venue ILIKE $${index}
+        OR COALESCE(description, '') ILIKE $${index}
+      )
+    `);
+  }
+
+  // Events on or after the specified start date.
+  if (filter?.fromDate) {
+    params.push(filter.fromDate);
+
+    conditions.push(
+      `event_date >= $${params.length}`
+    );
+  }
+
+  // Events on or before the specified end timestamp.
+  if (filter?.toDate) {
+    params.push(filter.toDate);
+
+    conditions.push(
+      `event_date <= $${params.length}`
+    );
+  }
+
+  // Minimum ticket price.
+  if (filter?.minPrice !== undefined) {
+    params.push(filter.minPrice);
+
+    conditions.push(
+      `ticket_price >= $${params.length}`
+    );
+  }
+
+  // Maximum ticket price.
+  if (filter?.maxPrice !== undefined) {
+    params.push(filter.maxPrice);
+
+    conditions.push(
+      `ticket_price <= $${params.length}`
+    );
+  }
+
+  // Exclude sold-out events when requested.
+  if (filter?.onlyAvailable) {
+    conditions.push('available_seats > 0');
+  }
+
+  const result = await this.db.query(
+    `SELECT ${EVENT_COLUMNS}
+     FROM events
+     WHERE ${conditions.join(' AND ')}
+     ORDER BY event_date ASC, created_at ASC`,
+    params
+  );
+
+  return result.rows.map((row) =>
+    mapRowToEvent(row as unknown as PgEventRow)
+  );
+}
+
 
   async create(event: NewEvent): Promise<Event> {
     try {
