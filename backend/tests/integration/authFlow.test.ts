@@ -5,17 +5,23 @@ import { testPool } from '../../src/db/testPool.js';
 import { env } from '../../src/config/env.js';
 
 import { AuthService } from '../../src/domain/authService.js';
+import { EventService } from '../../src/domain/events/eventService.js';
+
 import { PostgresUserStore } from '../../src/infrastructure/persistence/postgresUserStore.js';
+import { PostgresEventRepository } from '../../src/infrastructure/persistence/postgresEventRepository.js';
 
 import { BcryptPasswordHasher } from '../../src/infrastructure/security/bcryptPasswordHasher.js';
 import { JwtTokenGenerator } from '../../src/infrastructure/security/jwtTokenGenerator.js';
 import { JwtTokenVerifier } from '../../src/infrastructure/security/jwtTokenVerifier.js';
 
 import { createAuthenticateMiddleware } from '../../src/middleware/authenticate.js';
+import { createAuthorizeMiddleware } from '../../src/middleware/authorize.js';
+
 import { createApp } from '../../src/app.js';
 
 // Real application dependencies
 const userStore = new PostgresUserStore(testPool);
+const eventRepository = new PostgresEventRepository(testPool);
 
 const passwordHasher = new BcryptPasswordHasher();
 
@@ -33,12 +39,17 @@ const authService = new AuthService(
   tokenGenerator,
 );
 
+const eventService = new EventService(eventRepository);
+
 const authenticate = createAuthenticateMiddleware(tokenVerifier);
+const requireAdmin = createAuthorizeMiddleware(['ADMIN']);
 
 const app = createApp({
   authService,
+  eventService,
   userStore,
   authenticate,
+  requireAdmin,
   db: testPool,
 });
 

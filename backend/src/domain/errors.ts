@@ -37,3 +37,14 @@ export class ForbiddenError extends DomainError {
     super(message, 403, 'FORBIDDEN');
   }
 }
+export class DuplicateEventCodeError extends ConflictError {
+  constructor(message = 'An event with this event code already exists') {
+    super(message, 'DUPLICATE_EVENT_CODE');
+  }
+}
+
+export class NotFoundError extends DomainError {
+  constructor(message = 'Resource not found') {
+    super(message, 404, 'NOT_FOUND');
+  }
+}

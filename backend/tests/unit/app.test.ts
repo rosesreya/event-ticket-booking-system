@@ -1,10 +1,13 @@
 
-import express from 'express';
 import request from 'supertest';
 
 import { createApp } from '../../src/app.js';
+
 import type { AuthService } from '../../src/domain/authService.js';
+import type { EventService } from '../../src/domain/events/eventService.js';
 import type { UserStore } from '../../src/domain/types.js';
+
+import { createAuthorizeMiddleware } from '../../src/middleware/authorize.js';
 
 describe('Application composition root', () => {
   const authService = {
@@ -12,12 +15,20 @@ describe('Application composition root', () => {
     login: jest.fn(),
   } as unknown as AuthService;
 
+  const eventService = {
+    createEvent: jest.fn(),
+    listEvents: jest.fn().mockResolvedValue([]),
+    getEventById: jest.fn(),
+  } as unknown as EventService;
+
   const userStore = {
     findByEmail: jest.fn(),
     create: jest.fn(),
   } as unknown as UserStore;
 
-  const authenticate = jest.fn((req, res, next) => next());
+  const authenticate = jest.fn((_req, _res, next) => next());
+
+  const requireAdmin = createAuthorizeMiddleware(['ADMIN']);
 
   const db = {
     query: jest.fn().mockResolvedValue({ rows: [{ '?column?': 1 }] }),
@@ -25,8 +36,10 @@ describe('Application composition root', () => {
 
   const app = createApp({
     authService,
+    eventService,
     userStore,
     authenticate,
+    requireAdmin,
     db,
   });
 

@@ -2,23 +2,29 @@
 import express, { type RequestHandler } from 'express';
 
 import type { AuthService } from './domain/authService.js';
+import type { EventService } from './domain/events/eventService.js';
 import type { UserStore } from './domain/types.js';
 import type { Queryable } from './infrastructure/persistence/postgresUserStore.js';
 
 import { createAuthRouter } from './routes/authRoutes.js';
+import { createEventRouter } from './routes/eventRoutes.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
 export interface AppDependencies {
   authService: AuthService;
+  eventService: EventService;
   userStore: UserStore;
   authenticate: RequestHandler;
+  requireAdmin: RequestHandler;
   db: Queryable;
 }
 
 export function createApp({
   authService,
+  eventService,
   userStore,
   authenticate,
+  requireAdmin,
   db,
 }: AppDependencies) {
   const app = express();
@@ -60,6 +66,16 @@ export function createApp({
       authService,
       userStore,
       authenticate,
+    }),
+  );
+
+  // Event management routes
+  app.use(
+    '/api/events',
+    createEventRouter({
+      eventService,
+      authenticate,
+      requireAdmin,
     }),
   );
 
